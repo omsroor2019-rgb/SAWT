@@ -1,0 +1,28 @@
+# Flutter / Dart generated files
+.dart_tool/
+.packages
+.pub-cache/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.metadata
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# Local configuration and signing credentials
+.env
+.env.*
+!*.env.example
+android/local.properties
+android/key.properties
+*.jks
+*.keystore
+firebase_options.dart
+google-services.json
+GoogleService-Info.plist
+*service-account*.json
+*service_account*.json
+*adminsdk*.json
+secrets/

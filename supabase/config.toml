@@ -1,0 +1,3 @@
+[functions.sawt-api]
+# Firebase ID tokens are verified in the function code, not by the Supabase JWT gateway.
+verify_jwt = false

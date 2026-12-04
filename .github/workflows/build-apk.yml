@@ -1,0 +1,119 @@
+name: SAWT Android APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build SAWT Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+
+      - name: Set up Java 17 for Android Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Restore a stable Android debug signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: sawt-android-debug-keystore-v1
+
+      - name: Set up Flutter 3.50.1
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Ensure a stable debug signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          echo "Android package: com.sawt.sawt"
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -alias androiddebugkey 2>/dev/null | grep -E 'SHA1:' | head -1 || true
+
+      - name: Generate the Android shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_DIR="$RUNNER_TEMP/sawt-build"
+          rm -rf "$APP_DIR"
+          flutter create --platforms android --org com.sawt --project-name sawt "$APP_DIR"
+          cp "$GITHUB_WORKSPACE/pubspec.yaml" "$APP_DIR/pubspec.yaml"
+          rm -rf "$APP_DIR/lib" "$APP_DIR/assets" "$APP_DIR/test"
+          cp -R "$GITHUB_WORKSPACE/lib" "$APP_DIR/lib"
+          cp -R "$GITHUB_WORKSPACE/assets" "$APP_DIR/assets"
+          cp "$GITHUB_WORKSPACE/android/AndroidManifest.xml" "$APP_DIR/android/app/src/main/AndroidManifest.xml"
+          # LiveKit/Flutter WebRTC and adaptive app icons are configured for Android 7.0+.
+          if [ -f "$APP_DIR/android/app/build.gradle.kts" ]; then
+            python - "$APP_DIR/android/app/build.gradle.kts" <<'PYCODE'
+          from pathlib import Path
+          import re, sys
+          path = Path(sys.argv[1])
+          text = path.read_text()
+          text, count = re.subn(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 24', text, count=1)
+          if count == 0 and 'minSdk = 24' not in text:
+              raise SystemExit('Could not set Android minSdk to 24 in build.gradle.kts')
+          path.write_text(text)
+          PYCODE
+          elif [ -f "$APP_DIR/android/app/build.gradle" ]; then
+            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/' "$APP_DIR/android/app/build.gradle"
+          fi
+          echo "SAWT Android package: com.sawt.sawt"
+
+      - name: Install Flutter packages
+        working-directory: ${{ runner.temp }}/sawt-build
+        run: flutter pub get
+
+      - name: Generate SAWT app icon
+        working-directory: ${{ runner.temp }}/sawt-build
+        run: dart run flutter_launcher_icons
+
+      - name: Analyze Dart source
+        working-directory: ${{ runner.temp }}/sawt-build
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build installable test APK
+        working-directory: ${{ runner.temp }}/sawt-build
+        env:
+          SAWT_FIREBASE_API_KEY: ${{ secrets.SAWT_FIREBASE_API_KEY }}
+          SAWT_FIREBASE_APP_ID: ${{ secrets.SAWT_FIREBASE_APP_ID }}
+          SAWT_FIREBASE_SENDER_ID: ${{ secrets.SAWT_FIREBASE_SENDER_ID }}
+          SAWT_FIREBASE_PROJECT_ID: ${{ secrets.SAWT_FIREBASE_PROJECT_ID }}
+          SAWT_GOOGLE_WEB_CLIENT_ID: ${{ secrets.SAWT_GOOGLE_WEB_CLIENT_ID }}
+          SAWT_API_BASE_URL: ${{ secrets.SAWT_API_BASE_URL }}
+          SAWT_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SAWT_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          set -euo pipefail
+          flutter build apk --release \
+            --dart-define=SAWT_FIREBASE_API_KEY="$SAWT_FIREBASE_API_KEY" \
+            --dart-define=SAWT_FIREBASE_APP_ID="$SAWT_FIREBASE_APP_ID" \
+            --dart-define=SAWT_FIREBASE_SENDER_ID="$SAWT_FIREBASE_SENDER_ID" \
+            --dart-define=SAWT_FIREBASE_PROJECT_ID="$SAWT_FIREBASE_PROJECT_ID" \
+            --dart-define=SAWT_GOOGLE_WEB_CLIENT_ID="$SAWT_GOOGLE_WEB_CLIENT_ID" \
+            --dart-define=SAWT_API_BASE_URL="$SAWT_API_BASE_URL" \
+            --dart-define=SAWT_SUPABASE_PUBLISHABLE_KEY="$SAWT_SUPABASE_PUBLISHABLE_KEY"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SAWT-Android-APK-test-signed
+          path: ${{ runner.temp }}/sawt-build/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
