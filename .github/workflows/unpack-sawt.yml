@@ -18,10 +18,22 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout main branch
+      - name: Verify repository token is configured
+        shell: bash
+        env:
+          SAWT_WORKFLOW_TOKEN: ${{ secrets.SAWT_WORKFLOW_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "$SAWT_WORKFLOW_TOKEN" ]]; then
+            echo "::error title=Missing secret::Create the repository secret SAWT_WORKFLOW_TOKEN with a fine-grained token that has Contents: Read and write and Workflows: Write for this repository."
+            exit 1
+          fi
+
+      - name: Checkout main branch using the authorized token
         uses: actions/checkout@v4
         with:
           ref: main
+          token: ${{ secrets.SAWT_WORKFLOW_TOKEN }}
           persist-credentials: true
 
       - name: Validate and extract SAWT ZIP
@@ -30,10 +42,8 @@ jobs:
           set -Eeuo pipefail
 
           ARCHIVE="$GITHUB_WORKSPACE/SAWT-Android-Project-v0.1.2-Firebase-Ready-Guide.zip"
-
           if [[ ! -f "$ARCHIVE" ]]; then
-            echo "::error title=SAWT ZIP not found::Upload SAWT-Android-Project-v0.1.2-Firebase-Ready-Guide.zip to the repository root, then run this workflow again."
-            echo "Files currently in the repository:"
+            echo "::error title=SAWT ZIP not found::Upload SAWT-Android-Project-v0.1.2-Firebase-Ready-Guide.zip to the repository root."
             find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -printf '%P\n' | sort
             exit 1
           fi
@@ -43,8 +53,6 @@ jobs:
 
           echo "Checking ZIP integrity..."
           unzip -tq "$ARCHIVE"
-
-          echo "Extracting archive..."
           unzip -q "$ARCHIVE" -d "$TEMP_DIR"
 
           if [[ -f "$TEMP_DIR/SAWT/pubspec.yaml" ]]; then
@@ -52,7 +60,7 @@ jobs:
           elif [[ -f "$TEMP_DIR/pubspec.yaml" ]]; then
             PROJECT_DIR="$TEMP_DIR"
           else
-            echo "::error title=Invalid archive::Could not find pubspec.yaml at the archive root or inside the SAWT folder."
+            echo "::error title=Invalid archive::pubspec.yaml was not found at the archive root or in the SAWT directory."
             find "$TEMP_DIR" -maxdepth 4 -type f -printf '%P\n' | sort | head -100
             exit 1
           fi
@@ -64,6 +72,7 @@ jobs:
             "android/AndroidManifest.xml"
             "firestore.rules"
             ".github/workflows/build-apk.yml"
+            ".github/workflows/deploy-supabase.yml"
           )
 
           for file in "${REQUIRED_FILES[@]}"; do
@@ -73,23 +82,43 @@ jobs:
             fi
           done
 
-          echo "Copying SAWT project files into the repository root..."
+          echo "Copying SAWT project contents into the repository root..."
           cp -a "$PROJECT_DIR/." "$GITHUB_WORKSPACE/"
+
+          # Keep build and deployment workflows manual until their required
+          # GitHub secrets are configured. This avoids premature failing runs.
+          python - <<'PY'
+          from pathlib import Path
+          import re
+
+          workflow_dir = Path(".github/workflows")
+          for filename in ("build-apk.yml", "deploy-supabase.yml"):
+              path = workflow_dir / filename
+              text = path.read_text(encoding="utf-8")
+              pattern = r"(?ms)^on:\n  workflow_dispatch:\n  push:\n.*?(?=^permissions:)"
+              updated, count = re.subn(
+                  pattern,
+                  "on:\n  workflow_dispatch:\n\n",
+                  text,
+                  count=1,
+              )
+              if count != 1:
+                  raise SystemExit(f"Could not safely set {filename} to manual-only mode")
+              path.write_text(updated, encoding="utf-8")
+          PY
 
           test -f "$GITHUB_WORKSPACE/pubspec.yaml"
           test -f "$GITHUB_WORKSPACE/lib/main.dart"
           test -f "$GITHUB_WORKSPACE/.github/workflows/build-apk.yml"
-
-          echo "SAWT project files extracted and verified."
+          test -f "$GITHUB_WORKSPACE/.github/workflows/deploy-supabase.yml"
+          echo "SAWT files extracted and verified. Build/deploy remain manual for now."
 
       - name: Commit extracted project files
         shell: bash
         run: |
           set -Eeuo pipefail
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           git add -A
 
           if git diff --cached --quiet; then
@@ -100,7 +129,7 @@ jobs:
           git commit -m "Extract SAWT Android project"
           git push origin HEAD:main
 
-      - name: Next step
+      - name: Completion message
         run: |
-          echo "SAWT files are now in the repository root."
-          echo "Open Actions and manually run the workflow named: SAWT Android APK"
+          echo "SAWT project files are now in the repository root."
+          echo "When GitHub secrets are configured, manually run SAWT Android APK."
