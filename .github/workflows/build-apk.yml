@@ -1,4 +1,4 @@
-name: SAWT Android APK
+name: SAWT Android AP
 
 on:
   workflow_dispatch:
