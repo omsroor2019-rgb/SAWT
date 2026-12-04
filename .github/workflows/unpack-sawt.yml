@@ -2,6 +2,12 @@ name: Unpack SAWT project
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'SAWT-Android-Project-v0.1.2-Firebase-Ready-Guide.zip'
+      - '.github/workflows/unpack-sawt.yml'
 
 permissions:
   contents: write
@@ -28,7 +34,7 @@ jobs:
           if [[ ! -f "$ARCHIVE" ]]; then
             echo "::error title=SAWT ZIP not found::Upload SAWT-Android-Project-v0.1.2-Firebase-Ready-Guide.zip to the repository root, then run this workflow again."
             echo "Files currently in the repository:"
-            find "$GITHUB_WORKSPACE" -maxdepth 2 -type f -printf '%P\n' | sort
+            find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -printf '%P\n' | sort
             exit 1
           fi
 
@@ -47,7 +53,7 @@ jobs:
             PROJECT_DIR="$TEMP_DIR"
           else
             echo "::error title=Invalid archive::Could not find pubspec.yaml at the archive root or inside the SAWT folder."
-            find "$TEMP_DIR" -maxdepth 3 -type f -printf '%P\n' | sort | head -100
+            find "$TEMP_DIR" -maxdepth 4 -type f -printf '%P\n' | sort | head -100
             exit 1
           fi
 
@@ -70,7 +76,6 @@ jobs:
           echo "Copying SAWT project files into the repository root..."
           cp -a "$PROJECT_DIR/." "$GITHUB_WORKSPACE/"
 
-          # Confirm the project has been installed at the repository root.
           test -f "$GITHUB_WORKSPACE/pubspec.yaml"
           test -f "$GITHUB_WORKSPACE/lib/main.dart"
           test -f "$GITHUB_WORKSPACE/.github/workflows/build-apk.yml"
