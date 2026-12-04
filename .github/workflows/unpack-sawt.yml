@@ -10,7 +10,7 @@ on:
       - '.github/workflows/unpack-sawt.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   unpack:
@@ -24,8 +24,8 @@ jobs:
           SAWT_WORKFLOW_TOKEN: ${{ secrets.SAWT_WORKFLOW_TOKEN }}
         run: |
           set -Eeuo pipefail
-          if [[ -z "${SAWT_WORKFLOW_TOKEN:-}" ]]; then
-            echo "::error title=Missing secret::Create the repository secret SAWT_WORKFLOW_TOKEN. The fine-grained token must have Contents: Read and write and Workflows: Write for this repository."
+          if [[ -z "$SAWT_WORKFLOW_TOKEN" ]]; then
+            echo "::error title=Missing secret::Create the repository secret SAWT_WORKFLOW_TOKEN with a fine-grained token that has Contents: Read and write and Workflows: Write for this repository."
             exit 1
           fi
 
@@ -44,7 +44,6 @@ jobs:
           ARCHIVE="$GITHUB_WORKSPACE/SAWT-Android-Project-v0.1.2-Firebase-Ready-Guide.zip"
           if [[ ! -f "$ARCHIVE" ]]; then
             echo "::error title=SAWT ZIP not found::Upload SAWT-Android-Project-v0.1.2-Firebase-Ready-Guide.zip to the repository root."
-            echo "Files currently in the repository:"
             find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -printf '%P\n' | sort
             exit 1
           fi
@@ -54,7 +53,6 @@ jobs:
 
           echo "Checking ZIP integrity..."
           unzip -tq "$ARCHIVE"
-          echo "Extracting archive..."
           unzip -q "$ARCHIVE" -d "$TEMP_DIR"
 
           if [[ -f "$TEMP_DIR/SAWT/pubspec.yaml" ]]; then
@@ -62,7 +60,7 @@ jobs:
           elif [[ -f "$TEMP_DIR/pubspec.yaml" ]]; then
             PROJECT_DIR="$TEMP_DIR"
           else
-            echo "::error title=Invalid archive::pubspec.yaml was not found at the archive root or inside the SAWT directory."
+            echo "::error title=Invalid archive::pubspec.yaml was not found at the archive root or in the SAWT directory."
             find "$TEMP_DIR" -maxdepth 4 -type f -printf '%P\n' | sort | head -100
             exit 1
           fi
@@ -87,31 +85,26 @@ jobs:
           echo "Copying SAWT project contents into the repository root..."
           cp -a "$PROJECT_DIR/." "$GITHUB_WORKSPACE/"
 
-          # Keep build and deployment workflows manual until their secrets are configured.
+          # Keep build and deployment workflows manual until their required
+          # GitHub secrets are configured. This avoids premature failing runs.
           python - <<'PY'
           from pathlib import Path
+          import re
 
           workflow_dir = Path(".github/workflows")
           for filename in ("build-apk.yml", "deploy-supabase.yml"):
               path = workflow_dir / filename
-              if not path.is_file():
-                  raise SystemExit(f"Required workflow is missing: {path}")
-
-              lines = path.read_text(encoding="utf-8").splitlines()
-              try:
-                  on_index = lines.index("on:")
-                  permissions_index = lines.index("permissions:", on_index + 1)
-              except ValueError as exc:
-                  raise SystemExit(f"Could not locate on:/permissions: sections in {filename}") from exc
-
-              trigger_lines = lines[on_index + 1:permissions_index]
-              if not any(line.strip() == "workflow_dispatch:" for line in trigger_lines):
-                  raise SystemExit(f"{filename} does not contain workflow_dispatch; refusing to rewrite it")
-
-              # Replace all automatic triggers with a manual trigger only.
-              updated = lines[:on_index] + ["on:", "  workflow_dispatch:", ""] + lines[permissions_index:]
-              path.write_text("\n".join(updated) + "\n", encoding="utf-8")
-              print(f"Configured {filename} for manual runs only")
+              text = path.read_text(encoding="utf-8")
+              pattern = r"(?ms)^on:\n  workflow_dispatch:\n  push:\n.*?(?=^permissions:)"
+              updated, count = re.subn(
+                  pattern,
+                  "on:\n  workflow_dispatch:\n\n",
+                  text,
+                  count=1,
+              )
+              if count != 1:
+                  raise SystemExit(f"Could not safely set {filename} to manual-only mode")
+              path.write_text(updated, encoding="utf-8")
           PY
 
           test -f "$GITHUB_WORKSPACE/pubspec.yaml"
@@ -139,4 +132,5 @@ jobs:
       - name: Completion message
         run: |
           echo "SAWT project files are now in the repository root."
-          echo "Open Actions and manually run SAWT Android APK when its required secrets are configured."
+          echo "When GitHub secrets are configured, manually run SAWT Android APK."
+jgufucjcjj
