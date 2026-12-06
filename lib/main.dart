@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
-import 'package:livekit_client/livekit_client.dart' hide Session;
+import 'package:livekit_client/livekit_client.dart' hide Session, ConnectionState;
 
 const _bg = Color(0xFF090B18);
 const _panel = Color(0xFF15182B);
@@ -87,7 +87,8 @@ class SawtApp extends StatelessWidget {
       title: 'SAWT | صَوْت',
       debugShowCheckedModeBanner: false,
       theme: base.copyWith(
-        textTheme: GoogleFonts.cairoTextTheme(base.textTheme).apply(
+        textTheme: base.textTheme.apply(
+          fontFamily: GoogleFonts.cairo().fontFamily,
           bodyColor: _text,
           displayColor: _text,
         ),
