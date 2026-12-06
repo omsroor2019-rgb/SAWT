@@ -10,6 +10,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart' hide Session, ConnectionState;
+import 'package:permission_handler/permission_handler.dart';
 
 const _bg = Color(0xFF090B18);
 const _panel = Color(0xFF15182B);
@@ -124,6 +125,28 @@ class AuthGate extends StatefulWidget {
 class _AuthGateState extends State<AuthGate> {
   bool _preview = false;
 
+  void _startFreeTrial() {
+    if (!Runtime.firebaseReady) {
+      setState(() => _preview = true);
+      return;
+    }
+    unawaited(_signInAnonymouslyForTrial());
+  }
+
+  Future<void> _signInAnonymouslyForTrial() async {
+    try {
+      await FirebaseAuth.instance.signInAnonymously();
+    } catch (error) {
+      if (mounted) {
+        _toast(
+          context,
+          'تعذر بدء الغرفة الصوتية كضيف. فعّل Anonymous من Firebase Authentication ثم حاول مجدداً.',
+        );
+        debugPrint('SAWT anonymous sign-in failed: $error');
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!Runtime.firebaseReady) {
@@ -131,7 +154,7 @@ class _AuthGateState extends State<AuthGate> {
           ? const HomeShell(user: null, demoMode: true)
           : WelcomeScreen(
               firebaseReady: false,
-              onPreview: () => setState(() => _preview = true),
+              onPreview: _startFreeTrial,
             );
     }
     return StreamBuilder<User?>(
@@ -144,7 +167,7 @@ class _AuthGateState extends State<AuthGate> {
         if (user == null) {
           return WelcomeScreen(
             firebaseReady: true,
-            onPreview: () => setState(() => _preview = true),
+            onPreview: _startFreeTrial,
           );
         }
         return HomeShell(user: user, demoMode: false);
@@ -250,6 +273,7 @@ class SawtRoom {
     required this.backgroundId,
     required this.speakerUids,
     required this.isActive,
+    this.isTrial = false,
   });
 
   final String id;
@@ -260,6 +284,7 @@ class SawtRoom {
   final String backgroundId;
   final List<String> speakerUids;
   final bool isActive;
+  final bool isTrial;
 
   factory SawtRoom.fromDocument(DocumentSnapshot<Map<String, dynamic>> doc) {
     final data = doc.data() ?? {};
@@ -272,6 +297,7 @@ class SawtRoom {
       backgroundId: (data['backgroundId'] ?? 'nebula').toString(),
       speakerUids: (data['speakerUids'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
       isActive: data['isActive'] != false,
+      isTrial: data['isTrial'] == true,
     );
   }
 }
@@ -338,16 +364,33 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     final user = widget.user;
-    if (user != null && Runtime.firebaseReady) unawaited(ProfileService.ensure(user).catchError((_) {}));
+    if (user != null && Runtime.firebaseReady) unawaited(_prepareAccount(user));
+  }
+
+  Future<void> _prepareAccount(User user) async {
+    try {
+      await ProfileService.ensure(user);
+    } catch (error) {
+      debugPrint('SAWT profile setup failed: $error');
+    }
+    if (!AppConfig.hasApi) return;
+    try {
+      // Ensures one shared, free, real LiveKit room. This is server-created;
+      // it does not charge SAW and never grants the client Firestore write access.
+      await ApiService.post(user: user, path: 'ensure-trial-room', body: const {});
+    } catch (error) {
+      debugPrint('SAWT trial-room setup failed: $error');
+    }
   }
 
   void _openRoom(SawtRoom room) {
-    final isLocalTrial = room.id == 'founder-trial';
     Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => RoomScreen(
         room: room,
         user: widget.user,
-        demoMode: widget.demoMode || isLocalTrial,
+        // Only the unauthenticated local preview is simulated. A Firestore
+        // room with the same display name/ID is a real LiveKit room.
+        demoMode: widget.demoMode,
       ),
     ));
   }
@@ -386,7 +429,7 @@ class DiscoverPage extends StatelessWidget {
         ? ProfileService.ref(user!.uid).snapshots()
         : null;
     final roomsStream = !demoMode && Runtime.firebaseReady
-        ? FirebaseFirestore.instance.collection('rooms').snapshots()
+        ? FirebaseFirestore.instance.collection('rooms').where('isActive', isEqualTo: true).snapshots()
         : null;
 
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
@@ -399,12 +442,12 @@ class DiscoverPage extends StatelessWidget {
           stream: roomsStream,
           builder: (context, roomSnapshot) {
             var rooms = demoRooms;
-            if (!demoMode && roomSnapshot.hasData) {
-              final fromCloud = roomSnapshot.data!.docs
-                  .map(SawtRoom.fromDocument)
-                  .where((room) => room.isActive)
-                  .toList();
-              rooms = [demoFounderRoom, ...fromCloud.where((room) => room.id != demoFounderRoom.id)];
+            if (!demoMode) {
+              rooms = roomSnapshot.data?.docs
+                      .map(SawtRoom.fromDocument)
+                      .where((room) => room.isActive)
+                      .toList() ??
+                  <SawtRoom>[];
             }
             return CustomScrollView(
               physics: const BouncingScrollPhysics(),
@@ -419,7 +462,9 @@ class DiscoverPage extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
                   sliver: SliverToBoxAdapter(child: _WelcomeHero(
                     trialMode: demoMode,
-                    onCreate: () => demoMode ? onOpenRoom(demoFounderRoom) : _showCreateRoom(context, balance),
+                    onCreate: () => demoMode
+                        ? onOpenRoom(demoFounderRoom)
+                        : _openRealTrialRoom(context, onOpenRoom),
                   )),
                 ),
                 SliverPadding(
@@ -464,6 +509,33 @@ class DiscoverPage extends StatelessWidget {
         );
       },
     );
+  }
+
+  Future<void> _openRealTrialRoom(
+    BuildContext context,
+    ValueChanged<SawtRoom> onOpenRoom,
+  ) async {
+    final currentUser = user;
+    if (currentUser == null || !Runtime.firebaseReady) {
+      _toast(context, 'سجّل الدخول أو ابدأ التجربة الصوتية كضيف أولاً.');
+      return;
+    }
+    try {
+      final result = await ApiService.post(
+        user: currentUser,
+        path: 'ensure-trial-room',
+        body: const {},
+      );
+      final roomId = result['roomId']?.toString();
+      if (roomId == null || roomId.isEmpty) {
+        throw Exception('لم يرجع الخادم معرّف غرفة التجربة.');
+      }
+      final roomDoc = await FirebaseFirestore.instance.collection('rooms').doc(roomId).get();
+      if (!roomDoc.exists) throw Exception('لم يتم تجهيز غرفة التجربة في Firestore بعد.');
+      onOpenRoom(SawtRoom.fromDocument(roomDoc));
+    } catch (error) {
+      _toast(context, error.toString().replaceFirst('Exception: ', ''));
+    }
   }
 
   Future<void> _showCreateRoom(BuildContext context, int balance) async {
@@ -889,17 +961,19 @@ class MyRoomsPage extends StatelessWidget {
       );
     }
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: FirebaseFirestore.instance.collection('rooms').where('ownerUid', isEqualTo: user!.uid).snapshots(),
+      // isActive is included because Firestore security rules only allow reads
+      // of active rooms. Owner filtering is done locally to avoid a composite index.
+      stream: FirebaseFirestore.instance.collection('rooms').where('isActive', isEqualTo: true).snapshots(),
       builder: (context, snapshot) {
-        final rooms = snapshot.data?.docs.map(SawtRoom.fromDocument).toList() ?? [];
+        final rooms = (snapshot.data?.docs.map(SawtRoom.fromDocument).toList() ?? [])
+            .where((room) => room.ownerUid == user!.uid)
+            .toList();
         return _PageScaffold(
           title: 'غرفي',
           subtitle: 'مجالسك التي تديرها وتعتني بها',
           child: Column(children: [
-            RoomCard(room: demoFounderRoom, onTap: () => onOpenRoom(demoFounderRoom)),
-            const SizedBox(height: 12),
             if (rooms.isEmpty)
-              const EmptyState(icon: Icons.meeting_room_outlined, title: 'لا توجد غرف مملوكة بعد', subtitle: 'الغرفة أعلاه مجانية للتجربة فقط. شراء غرفة حقيقية يتطلب 7,000 SAW.'),
+              const EmptyState(icon: Icons.meeting_room_outlined, title: 'جارٍ تجهيز غرفتك المجانية', subtitle: 'ستظهر هنا بعد اتصال التطبيق بالخادم.'),
             ...rooms.map((room) => Padding(padding: const EdgeInsets.only(bottom: 12, top: 12), child: RoomCard(room: room, onTap: () => onOpenRoom(room)))),
           ]),
         );
@@ -1078,9 +1152,18 @@ class _RoomScreenState extends State<RoomScreen> {
     if (local == null) { _toast(context, 'اتصال الصوت غير جاهز.'); return; }
     try {
       final next = !_micEnabled;
+      if (next) {
+        final permission = await Permission.microphone.request();
+        if (!permission.isGranted) {
+          _toast(context, 'اسمح للتطبيق باستخدام الميكروفون من إعدادات الهاتف.');
+          return;
+        }
+      }
       await local.setMicrophoneEnabled(next);
       if (mounted) setState(() => _micEnabled = next);
-    } catch (error) { _toast(context, 'تعذر تشغيل المايك: $error'); }
+    } catch (error) {
+      _toast(context, 'تعذر تشغيل المايك: $error');
+    }
   }
 
   Future<void> _raiseHand() async {
@@ -1589,9 +1672,9 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         const Spacer(flex: 2),
         _GradientButton(label: _loading ? 'جارٍ تسجيل الدخول...' : 'المتابعة باستخدام Google', icon: Icons.login_rounded, onTap: _loading ? null : _login),
         const SizedBox(height: 12),
-        OutlinedButton.icon(onPressed: widget.onPreview, icon: const Icon(Icons.spatial_audio_off_rounded, size: 17), style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(49), side: BorderSide(color: Colors.white.withValues(alpha: .15)), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))), label: const Text('ابدأ التجربة المجانية بدون تسجيل', style: TextStyle(color: _text, fontSize: 11, fontWeight: FontWeight.w800))),
+        OutlinedButton.icon(onPressed: widget.onPreview, icon: const Icon(Icons.spatial_audio_off_rounded, size: 17), style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(49), side: BorderSide(color: Colors.white.withValues(alpha: .15)), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))), label: Text(widget.firebaseReady ? 'ابدأ الغرفة الصوتية كضيف' : 'معاينة الواجهة فقط', style: const TextStyle(color: _text, fontSize: 11, fontWeight: FontWeight.w800))),
         const SizedBox(height: 17),
-        Text(widget.firebaseReady ? 'يمكنك تجربة الغرفة مجاناً قبل إنشاء حساب.' : 'التجربة المجانية متاحة الآن — تسجيل Google يتطلب ربط Firebase.', textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF707590), fontSize: 9)),
+        Text(widget.firebaseReady ? 'لا يلزم بريد أو كلمة مرور للتجربة الصوتية.' : 'المعاينة المحلية لا تتصل بالصوت حتى ربط Firebase.', textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF707590), fontSize: 9)),
         const Spacer(),
       ]))),
     ]),
