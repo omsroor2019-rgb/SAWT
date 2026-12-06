@@ -28,7 +28,7 @@ Deno.serve(async (request: Request) => {
   const url = new URL(request.url);
   const action = url.pathname.split('/').filter(Boolean).pop() || '';
   if (request.method === 'GET' && (action === 'sawt-api' || action === '')) {
-    return json({ service: 'SAWT API', status: 'ok', version: '0.1.2', provider: 'Supabase Edge Functions' });
+    return json({ service: 'SAWT API', status: 'ok', version: '0.1.4', provider: 'Supabase Edge Functions' });
   }
   if (request.method !== 'POST') return json({ error: 'استخدم POST لهذا المسار.' }, 405);
   try {
@@ -43,6 +43,7 @@ Deno.serve(async (request: Request) => {
       throw httpError('صيغة بيانات الطلب غير صالحة.', 400);
     }
     if (action === 'token') return await issueRoomToken(user, body, env);
+    if (action === 'ensure-trial-room') return await ensureTrialRoom(user, env);
     if (action === 'purchase-room') return await purchaseRoom(user, body, env);
     if (action === 'approve-speaker') return await approveSpeaker(user, body, env);
     if (action === 'release-speaker') return await releaseSpeaker(user, body, env);
@@ -142,6 +143,55 @@ async function issueRoomToken(user, body, env) {
     now,
   });
   return json({ token, url: env.LIVEKIT_URL, role: canPublish ? 'speaker' : 'listener' });
+}
+
+// Creates (once) a shared free room for real LiveKit testing.
+// The room is created by the trusted service account, never by the mobile client.
+// The first authenticated user becomes the owner/speaker; all other users join as listeners.
+async function ensureTrialRoom(user, env) {
+  requireLiveKit(env);
+  const roomId = 'founder-trial';
+  const existing = await getDocumentWithMeta(`rooms/${roomId}`, env);
+  if (existing) {
+    if (existing.data.isTrial !== true || existing.data.isActive !== true) {
+      throw httpError('معرّف غرفة التجربة مستخدم لغرفة أخرى. يلزم فحص Firestore قبل المتابعة.', 409);
+    }
+    return json({ ok: true, roomId, created: false, ownerUid: existing.data.ownerUid || '' });
+  }
+
+  const now = new Date().toISOString();
+  const root = firestoreRoot(env);
+  const fields = {
+    name: stringValue('غرفة المؤسس التجريبية'),
+    description: stringValue('غرفة صوتية مجانية لاختبار البث المباشر في صَوْت'),
+    ownerUid: stringValue(user.uid),
+    ownerName: stringValue(user.name || 'مؤسس صَوْت'),
+    backgroundId: stringValue('nebula'),
+    speakerUids: arrayValue([user.uid]),
+    adminUids: arrayValue([]),
+    maxSpeakers: intValue(5),
+    maxListeners: intValue(90),
+    isActive: boolValue(true),
+    isTrial: boolValue(true),
+    createdAt: timestampValue(now),
+    updatedAt: timestampValue(now),
+  };
+
+  try {
+    await commitWrites(env, [{
+      update: { name: `${root}/rooms/${roomId}`, fields },
+      currentDocument: { exists: false },
+    }]);
+    return json({ ok: true, roomId, created: true, ownerUid: user.uid });
+  } catch (error) {
+    // Handle two devices opening the app at the same time: accept the first
+    // successful create only if it created the expected trial room.
+    const raced = await getDocument(`rooms/${roomId}`, env).catch(() => null);
+    if (raced && raced.isTrial === true && raced.isActive === true) {
+      return json({ ok: true, roomId, created: false, ownerUid: raced.ownerUid || '' });
+    }
+    throw error;
+  }
 }
 
 async function purchaseRoom(user, body, env) {
