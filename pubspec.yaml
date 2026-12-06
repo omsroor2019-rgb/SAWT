@@ -1,7 +1,7 @@
 name: sawt
 description: SAWT — Arabic social voice rooms.
 publish_to: none
-version: 0.1.2+3
+version: 0.1.4+5
 
 environment:
   sdk: '>=3.13.0 <4.0.0'
@@ -15,6 +15,7 @@ dependencies:
   cloud_firestore: ^7.2.0
   google_sign_in: ^7.2.0
   livekit_client: ^2.14.0
+  permission_handler: ^13.0.2
   http: ^1.6.0
   google_fonts: ^9.0.0
 
